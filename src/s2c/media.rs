@@ -242,11 +242,13 @@ pub fn lookup_block_mapping<'a>(
     variants
         .iter()
         .filter_map(|(key, mapping)| {
-            let pairs: Vec<&str> = key.split(',').filter(|s| !s.is_empty()).collect();
-            pairs
-                .iter()
-                .all(|pair| state_pairs.contains(pair))
-                .then_some((pairs.len(), mapping))
+            let specificity = key
+                .split(',')
+                .filter(|pair| !pair.is_empty())
+                .try_fold(0_usize, |count, pair| {
+                    state_pairs.contains(&pair).then_some(count + 1)
+                })?;
+            Some((specificity, mapping))
         })
         .max_by_key(|(specificity, _)| *specificity)
         .map(|(_, mapping)| mapping)
@@ -538,4 +540,66 @@ pub async fn fetch_media() {
         found_models.len(),
         found_textures.len()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_mapping_lookup_preserves_variant_selection() {
+        let mapping = BlockMapping {
+            textures: HashMap::new(),
+            drawtype: DrawType::Normal,
+            nodebox: NodeBox::Regular,
+            cutout: false,
+        };
+        let variants = HashMap::from([
+            ("".to_owned(), mapping.clone()),
+            ("axis=y".to_owned(), mapping.clone()),
+            ("axis=y,waterlogged=false".to_owned(), mapping.clone()),
+            ("axis=y,,axis=y".to_owned(), mapping.clone()),
+            ("axis=z".to_owned(), mapping.clone()),
+        ]);
+        let no_default = HashMap::from([("axis=z".to_owned(), mapping)]);
+        let mappings = HashMap::from([
+            ("minecraft:test".to_owned(), variants),
+            ("minecraft:no_default".to_owned(), no_default),
+            ("minecraft:empty".to_owned(), HashMap::new()),
+        ]);
+
+        for (name, variants) in &mappings {
+            for state in [
+                "",
+                "axis=y",
+                "waterlogged=false,axis=y",
+                ",axis=z,",
+                "axis=x",
+            ] {
+                let state_pairs: Vec<_> =
+                    state.split(',').filter(|part| !part.is_empty()).collect();
+                let expected = variants
+                    .iter()
+                    .filter_map(|(key, mapping)| {
+                        let pairs: Vec<_> =
+                            key.split(',').filter(|part| !part.is_empty()).collect();
+                        pairs
+                            .iter()
+                            .all(|part| state_pairs.contains(part))
+                            .then_some((pairs.len(), mapping))
+                    })
+                    .max_by_key(|(size, _)| *size)
+                    .map(|(_, mapping)| mapping)
+                    .or_else(|| variants.get(""))
+                    .or_else(|| variants.values().next());
+                let actual = lookup_block_mapping(&mappings, name, state);
+                match (actual, expected) {
+                    (Some(actual), Some(expected)) => assert!(std::ptr::eq(actual, expected)),
+                    (None, None) => {}
+                    _ => panic!("lookup mismatch for {name}: {state}"),
+                }
+            }
+        }
+        assert!(lookup_block_mapping(&mappings, "minecraft:missing", "").is_none());
+    }
 }
