@@ -99,7 +99,10 @@ pub async fn refresh_inv(
     container: &mut Option<state::ContainerState>,
     force_full: bool,
 ) {
-    let menu = mc_client.menu().unwrap();
+    // Azalea can remove inventory state before delivering Disconnect.
+    let Ok(menu) = mc_client.menu() else {
+        return;
+    };
     // option lists derive from stonecutter_input/loom_patterns, reshow the formspec when relevant slots change
     let mut slots = s2c::containers::container_slot_lists(&menu).unwrap_or_else(|| {
         // fields of the player's own inventory needing a update
