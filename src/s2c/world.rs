@@ -343,6 +343,19 @@ pub async fn send_level_chunk(
     }
 }
 
+// Preserve the first matching packet entry, as in the original linear search.
+fn index_section_updates(states: &[BlockStateWithPosition]) -> [Option<BlockState>; 4096] {
+    let mut updates = [None; 4096];
+    for update in states.iter().rev() {
+        let ChunkSectionBlockPos { x, y, z } = update.pos;
+        if x < 16 && y < 16 && z < 16 {
+            let index = usize::from(x) + 16 * usize::from(y) + 256 * usize::from(z);
+            updates[index] = Some(update.state);
+        }
+    }
+    updates
+}
+
 pub async fn section_block_update(
     packet: &ClientboundSectionBlocksUpdate,
     conn: &mut LuantiConnection,
@@ -369,26 +382,19 @@ pub async fn section_block_update(
         );
         return;
     }
+    let updates = index_section_updates(states);
     for z in 0..16 {
         for y in 0..16 {
             for x in 0..16 {
-                let cs_pos = ChunkSectionBlockPos {
-                    x: x as u8,
-                    y: y as u8,
-                    z: z as u8,
-                };
-                let state;
-                if let Some(bstate) = states.into_iter().find(|i| i.pos == cs_pos) {
-                    state = bstate.state;
-                } else {
+                let index = x + y * 16 + z * 256;
+                nodearr[index] = updates[index].unwrap_or_else(|| {
                     let block_pos = BlockPos {
                         x: (section_pos.x * 16) + x as i32,
                         y: (section_pos.y * 16) + y as i32,
                         z: (section_pos.z * 16) + z as i32,
                     };
-                    state = world.get_block_state(block_pos).unwrap_or_default();
-                }
-                nodearr[x + (y * 16) + (z * 256)] = state;
+                    world.get_block_state(block_pos).unwrap_or_default()
+                });
             }
         }
     }
@@ -577,5 +583,43 @@ pub async fn light_update(
             particle_spawners,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod section_update_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_updates_match_first_packet_entry_and_ignore_invalid_positions() {
+        let other = BlockState::try_from(1_u32).unwrap();
+        let states = [
+            BlockStateWithPosition {
+                pos: ChunkSectionBlockPos { x: 1, y: 2, z: 3 },
+                state: BlockState::AIR,
+            },
+            BlockStateWithPosition {
+                pos: ChunkSectionBlockPos { x: 1, y: 2, z: 3 },
+                state: other,
+            },
+            BlockStateWithPosition {
+                pos: ChunkSectionBlockPos { x: 15, y: 15, z: 15 },
+                state: other,
+            },
+            BlockStateWithPosition {
+                pos: ChunkSectionBlockPos { x: 16, y: 0, z: 0 },
+                state: other,
+            },
+        ];
+        let indexed = index_section_updates(&states);
+        for (index, actual) in indexed.iter().enumerate() {
+            let pos = ChunkSectionBlockPos {
+                x: (index % 16) as u8,
+                y: ((index / 16) % 16) as u8,
+                z: (index / 256) as u8,
+            };
+            let expected = states.iter().find(|entry| entry.pos == pos).map(|entry| entry.state);
+            assert_eq!(*actual, expected);
+        }
     }
 }
